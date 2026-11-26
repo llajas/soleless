@@ -1,13 +1,46 @@
+when:
+  - event: [push, pull_request, tag, manual]
+  - event: cron
+    branch: main
+    cron: "Rebuild"
+
 steps:
+  - name: scan-filesystem
+    image: woodpeckerci/plugin-trivy
+    settings:
+      exit-code: 1
+      severity: HIGH,CRITICAL
+      skip-dirs: .git
+      dir: .
+
+  - name: generate-tags
+    image: ghcr.io/dvjn/woodpecker-docker-tags-plugin
+    settings:
+      tags: |
+        raw --value latest
+        edge
+        raw --value 0.0.${CI_PIPELINE_NUMBER}
+        semver --format {{major}}
+        semver --format {{major}}.{{minor}}
+        semver --format {{version}}
+        sha
+      tags_file: .tags
+    when:
+      branch: main
+      event:
+        - push
+        - tag
+        - manual
+        - cron
+      cron: "Rebuild"
+
   - name: docker-build
     image: woodpeckerci/plugin-docker-buildx
     settings:
       registry: https://registry.lajas.tech/v2/
       repo: registry.lajas.tech/soleless-app
       dockerfile: Containerfile
-      tags:
-        - latest
-        - ${CI_COMMIT_SHA}
+      tags_file: .tags
       username:
         from_secret: registry_username
       password:
@@ -16,5 +49,32 @@ steps:
       branch: main
       event:
         - push
+        - tag
+        - manual
         - cron
       cron: "Rebuild"
+    depends_on:
+      - generate-tags
+      - scan-filesystem
+
+  - name: scan-image
+    image: woodpeckerci/plugin-trivy
+    settings:
+      exit-code: 0
+      severity: HIGH,CRITICAL
+      image-ref: registry.lajas.tech/soleless-app:latest
+      registry-name: registry.lajas.tech
+      registry-username:
+        from_secret: registry_username
+      registry-password:
+        from_secret: registry_token
+    when:
+      branch: main
+      event:
+        - push
+        - tag
+        - manual
+        - cron
+      cron: "Rebuild"
+    depends_on:
+      - docker-build
